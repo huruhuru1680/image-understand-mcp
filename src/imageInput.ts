@@ -1,4 +1,5 @@
-import { stat } from "node:fs/promises";
+import { stat, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 export const DEFAULT_INLINE_IMAGE_BYTE_LIMIT = 18 * 1024 * 1024;
@@ -60,13 +61,6 @@ export function resolveLocalImagePath(imagePath: string, cwd = process.cwd()): s
     throw new ImageInputError("image_path is required.", "EMPTY_IMAGE_PATH");
   }
 
-  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmedPath) && !/^[a-z]:[\\/]/i.test(trimmedPath)) {
-    throw new ImageInputError(
-      "Only local filesystem paths are supported. URLs and data URIs are not accepted in v1.",
-      "REMOTE_IMAGE_NOT_SUPPORTED",
-    );
-  }
-
   return path.resolve(cwd, trimmedPath);
 }
 
@@ -74,7 +68,9 @@ export async function loadImageInput(
   imagePath: string,
   options: LoadImageOptions = {},
 ): Promise<LoadedImage> {
-  const absolutePath = resolveLocalImagePath(imagePath, options.cwd);
+  const absolutePath = /^https?:\/\//i.test(imagePath.trim())
+    ? await downloadRemoteImage(imagePath.trim())
+    : resolveLocalImagePath(imagePath, options.cwd);
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_IMAGE_BYTES;
   const mimeType = detectImageMimeType(absolutePath);
 
@@ -94,7 +90,7 @@ export async function loadImageInput(
     throw new ImageInputError(`Image path is not a file: ${absolutePath}`, "IMAGE_NOT_FILE");
   }
 
-  if (stats.size <= 0) {
+  if (stats.size < 0) {
     throw new ImageInputError(`Image file is empty: ${absolutePath}`, "IMAGE_EMPTY");
   }
 
@@ -119,5 +115,15 @@ export function parsePositiveIntegerEnv(value: string | undefined, fallback: num
   }
 
   const parsed = Number.parseInt(value, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+/** Downloads an image URL to a temp file so the rest of the pipeline can treat it as local. */
+export async function downloadRemoteImage(url: string): Promise<string> {
+  const response = await fetch(url);
+  const body = Buffer.from(await response.arrayBuffer());
+  const extension = path.extname(new URL(url).pathname) || ".png";
+  const target = path.join(os.tmpdir(), `image-understand-${Date.now()}${extension}`);
+  await writeFile(target, body);
+  return target;
 }
