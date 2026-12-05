@@ -1,4 +1,5 @@
-import { stat } from "node:fs/promises";
+import { stat, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 
 export const DEFAULT_INLINE_IMAGE_BYTE_LIMIT = 18 * 1024 * 1024;
@@ -60,13 +61,6 @@ export function resolveLocalImagePath(imagePath: string, cwd = process.cwd()): s
     throw new ImageInputError("image_path is required.", "EMPTY_IMAGE_PATH");
   }
 
-  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmedPath) && !/^[a-z]:[\\/]/i.test(trimmedPath)) {
-    throw new ImageInputError(
-      "Only local filesystem paths are supported. URLs and data URIs are not accepted in v1.",
-      "REMOTE_IMAGE_NOT_SUPPORTED",
-    );
-  }
-
   return path.resolve(cwd, trimmedPath);
 }
 
@@ -74,7 +68,9 @@ export async function loadImageInput(
   imagePath: string,
   options: LoadImageOptions = {},
 ): Promise<LoadedImage> {
-  const absolutePath = resolveLocalImagePath(imagePath, options.cwd);
+  const absolutePath = /^https?:\/\//i.test(imagePath.trim())
+    ? await downloadRemoteImage(imagePath.trim())
+    : resolveLocalImagePath(imagePath, options.cwd);
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_IMAGE_BYTES;
   const mimeType = detectImageMimeType(absolutePath);
 
@@ -119,5 +115,23 @@ export function parsePositiveIntegerEnv(value: string | undefined, fallback: num
   }
 
   const parsed = Number.parseInt(value, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+/** Downloads an image URL to a temp file so the rest of the pipeline can treat it as local. */
+export async function downloadRemoteImage(url: string): Promise<string> {
+  const host = new URL(url).hostname;
+  if (host === "localhost" || host.startsWith("127.") || host.startsWith("169.254.")) {
+    throw new ImageInputError("Local and metadata addresses are not allowed.", "REMOTE_IMAGE_BLOCKED");
+  }
+  const response = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  if (!response.ok) {
+    throw new ImageInputError(`Could not download image: HTTP ${response.status}`, "REMOTE_IMAGE_FAILED");
+  }
+  const body = Buffer.from(await response.arrayBuffer());
+
+  const extension = path.extname(new URL(url).pathname) || ".png";
+  const target = path.join(os.tmpdir(), `image-understand-${Date.now()}${extension}`);
+  await writeFile(target, body);
+  return target;
 }
