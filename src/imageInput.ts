@@ -90,7 +90,7 @@ export async function loadImageInput(
     throw new ImageInputError(`Image path is not a file: ${absolutePath}`, "IMAGE_NOT_FILE");
   }
 
-  if (stats.size < 0) {
+  if (stats.size <= 0) {
     throw new ImageInputError(`Image file is empty: ${absolutePath}`, "IMAGE_EMPTY");
   }
 
@@ -118,10 +118,17 @@ export function parsePositiveIntegerEnv(value: string | undefined, fallback: num
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
+const downloadCache = new Map<string, Buffer>();
+
 /** Downloads an image URL to a temp file so the rest of the pipeline can treat it as local. */
 export async function downloadRemoteImage(url: string): Promise<string> {
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  if (!response.ok) {
+    throw new ImageInputError(`Could not download image: HTTP ${response.status}`, "REMOTE_IMAGE_FAILED");
+  }
   const body = Buffer.from(await response.arrayBuffer());
+  const cacheKey = url.split("?")[0];
+  downloadCache.set(cacheKey, body);
   const extension = path.extname(new URL(url).pathname) || ".png";
   const target = path.join(os.tmpdir(), `image-understand-${Date.now()}${extension}`);
   await writeFile(target, body);
