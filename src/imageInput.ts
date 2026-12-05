@@ -118,17 +118,18 @@ export function parsePositiveIntegerEnv(value: string | undefined, fallback: num
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
-const downloadCache = new Map<string, Buffer>();
-
 /** Downloads an image URL to a temp file so the rest of the pipeline can treat it as local. */
 export async function downloadRemoteImage(url: string): Promise<string> {
+  const host = new URL(url).hostname;
+  if (host === "localhost" || host.startsWith("127.") || host.startsWith("169.254.")) {
+    throw new ImageInputError("Local and metadata addresses are not allowed.", "REMOTE_IMAGE_BLOCKED");
+  }
   const response = await fetch(url, { signal: AbortSignal.timeout(15_000) });
   if (!response.ok) {
     throw new ImageInputError(`Could not download image: HTTP ${response.status}`, "REMOTE_IMAGE_FAILED");
   }
   const body = Buffer.from(await response.arrayBuffer());
-  const cacheKey = url.split("?")[0];
-  downloadCache.set(cacheKey, body);
+
   const extension = path.extname(new URL(url).pathname) || ".png";
   const target = path.join(os.tmpdir(), `image-understand-${Date.now()}${extension}`);
   await writeFile(target, body);
